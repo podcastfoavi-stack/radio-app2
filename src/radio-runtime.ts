@@ -5597,8 +5597,11 @@ export function initRadioRuntime() {
     showNextFixedCenterAlert();
   }
   let isTickerAnimating = false;
+  let isCurrentTickerFallback = false;
   let waitTimeout: any;
-  let allNewsPool: string[] = [];
+  let allNewsPool: string[] = (fallbackNoticiasPortais || []).map((fb) =>
+    `<div class="ticker-item"><span style="color:var(--yellow); font-weight:800; margin-right:6px;">[${fb.fonte}]</span> <span style="color:#ffffff; font-weight:600;">${fb.titulo}</span></div>`
+  );
   let noticiasHojeList: Array<{ portal: string; title: string; link: string; hora?: string; data?: string; pubMs?: number; isToday?: boolean }> = [];
   let currentNewsIndex = 0;
   let weatherDataByRegion: Record<string, string[]> = getInitialWeatherByRegion();
@@ -5705,14 +5708,8 @@ export function initRadioRuntime() {
 
   let initialExternalNewsScheduled = false;
   async function carregarServicosExternos() {
-    if (!initialExternalNewsScheduled) {
-      initialExternalNewsScheduled = true;
-      setTimeout(() => {
-        void carregarTodasAsNovasNoticias();
-      }, 950);
-    } else {
-      void carregarTodasAsNovasNoticias();
-    }
+    initialExternalNewsScheduled = true;
+    void carregarTodasAsNovasNoticias();
     carregarFotmobNews();
     carregarPromocoesViagens();
     carregarPetloveDicas();
@@ -6177,473 +6174,570 @@ export function initRadioRuntime() {
   let currentEnqueteIndex = 0;
   let currentClickbusIndex = 0;
 
-  async function fetchUrlsInBatches(urls: string[], concurrency: number = 5): Promise<PromiseSettledResult<Response>[]> {
-    const results: PromiseSettledResult<Response>[] = new Array(urls.length);
-    let cursor = 0;
-    const workerCount = Math.min(concurrency, urls.length);
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (cursor < urls.length) {
-        const idx = cursor++;
-        try {
-          const resp = await fetch(urls[idx]);
-          results[idx] = { status: 'fulfilled', value: resp };
-        } catch (err) {
-          results[idx] = { status: 'rejected', reason: err };
-        }
-      }
-    });
-    await Promise.all(workers);
-    return results;
+  const TOPIC_ENDPOINT_MAP: Partial<Record<TickerTopicFilter, string>> = {
+    brasil61: '/api/brasil61/noticias',
+    agencia_brasil: '/api/ebc/noticias',
+    radiogov: '/api/radiogov/noticias',
+    carros: '/api/autoesporte/noticias',
+    radio2: '/api/radio2/noticias',
+    petlove_noticias: '/api/petlove/noticias',
+    wgospel: '/api/wgospel',
+    wgospel_oracao: '/api/wgospel/oracoes',
+    desenhos: '/api/segredosdomundo/desenhos',
+    receitas: '/api/tudogostoso/receitas',
+    espn: '/api/espn/noticias',
+    espn_nba: '/api/espn/nba-resultados',
+    lance: '/api/lance/noticias',
+    soledade: '/api/soledade/noticias',
+    correio24h: '/api/correio24h/noticias',
+    dazn: '/api/dazn/noticias',
+    onefootball: '/api/onefootball/noticias',
+    biblioteca_pregador: '/api/bibliotecadopregador/pregacoes',
+    palcomp3_gospel: '/api/palcomp3/gospel',
+    suno_hits: '/api/suno/playlists',
+    vigaristas: '/api/osvigaristas/frases',
+    noticias_tv: '/api/noticiasdatv/noticias',
+    noticias_tv_series: '/api/noticiasdatv/noticias',
+    noticias_tv_celebridades: '/api/noticiasdatv/noticias',
+    noticias_tv_televisao: '/api/noticiasdatv/noticias',
+    gov_saude: '/api/govsaude/noticias',
+    exame: '/api/exame/noticias',
+    sbt_sports: '/api/sbtsports/noticias',
+    gazeta_povo: '/api/gazetadopovo/noticias',
+    otempo_ultimas: '/api/otempo/noticias',
+    otempo_sports: '/api/otempo/noticias',
+    bbc_brasil: '/api/bbc/noticias',
+    camara_noticias: '/api/camara/noticias',
+    poder360: '/api/poder360/noticias',
+    educamais_biologia: '/api/educamais/biologia',
+    todamateria_biologia: '/api/todamateria/biologia',
+    oplanetatv_noticias: '/api/oplanetatv/noticias',
+    oplanetatv_bastidores: '/api/oplanetatv/noticias',
+    ecovias: '/api/ecovias/noticias',
+    brasil_caminhoneiro: '/api/brasilcaminhoneiro/noticias',
+    artesp: '/api/artesp/trafego',
+    penaestrada: '/api/penaestrada/noticias',
+    mobilidade_sampa: '/api/mobilidadesampa/noticias',
+    ogol_noticias: '/api/ogol/noticias',
+    ogol_transfers: '/api/ogol/transfers',
+    snb_turismo: '/api/sonoticiaboa/noticias',
+    snb_kids: '/api/sonoticiaboa/noticias',
+    snb_boas_acoes: '/api/sonoticiaboa/noticias',
+    brasil_paralelo: '/api/brasilparalelo/noticias',
+    canal_rural_noticias: '/api/canalrural/noticias',
+    canal_rural_cotacoes: '/api/canalrural/cotacoes',
+    natgeo_mundo_animal: '/api/natgeo/mundo-animal',
+    perdigao_receitas: '/api/perdigao/receitas',
+    sadia_receitas: '/api/sadia/receitas',
+    sadia_produtos: '/api/sadia/produtos',
+    perdigao_produtos: '/api/perdigao/produtos',
+    friboi_mais: '/api/friboi/friboi-mais',
+    vagalume_news: '/api/vagalume/news',
+    ofertas: '/api/sadia/produtos'
+  };
+
+  function wakeTickerForLoadedTopics(topics: TickerTopicFilter[]) {
+    if (!isCurrentTickerFallback && isTickerAnimating) return;
+    const matchesCurrent =
+      activeTickerTopicFilter === 'all' || topics.includes(activeTickerTopicFilter);
+    if (!matchesCurrent && !isCurrentTickerFallback) return;
+
+    const track = $('ticker-track');
+    isTickerAnimating = false;
+    activeFinalizeTickerPass = null;
+    clearTimeout(waitTimeout);
+    if (tickerWatchdogTimeout) {
+      clearTimeout(tickerWatchdogTimeout);
+      tickerWatchdogTimeout = null;
+    }
+    if (track) {
+      track.onanimationend = null;
+      track.style.animation = 'none';
+      track.innerHTML = '';
+    }
+    processNextTickerItem();
   }
 
-  async function carregarTodasAsNovasNoticias() {
-    try {
-      const [
-        resB61,
-        resEbc,
-        resRadioGov,
-        resAuto,
-        resR2,
-        resBbNews,
-        resBbAgendas,
-        resPetlove,
-        resExtras,
-        resWgospel,
-        resDesenhos,
-        resTudoGostoso,
-        resIcarros,
-        resWebmotors,
-        resEspn,
-        resLance,
-        resSoledade,
-        resCorreio24h,
-        resDazn,
-        resOnefootball,
-        resFutebolNaTv,
-        resBibPregacoes,
-        resPalcoGospel,
-        resSuno,
-        resVigaristas,
-        resNoticiasDaTv,
-        resGovSaude,
-        resExame,
-        resWgospelOracoes,
-        resSbtSports,
-        resGazetaPovo,
-        resOTempo,
-        resBbcBrasil,
-        resCamara,
-        resPoder360,
-        resEducaMais,
-        resTodaMateria,
-        resOPlanetaTv,
-        resPetloveNoticias,
-        resEcovias,
-        resBrasilCaminhoneiro,
-        resArtesp,
-        resPenaEstrada,
-        resMobilidadeSampa,
-        resOgolNoticias,
-        resOgolTransfers,
-        resSnbNoticias,
-        resBrasilParalelo,
-        resCanalRuralNoticias,
-        resCanalRuralCotacoes,
-        resNatgeoMundoAnimal,
-        resEspnNba,
-        resPerdigaoReceitas,
-        resSadiaReceitas,
-        resSadiaProdutos,
-        resPerdigaoProdutos,
-        resFriboiMais,
-        resVagalumeNews,
-        resClickbusPromos
-      ] = await fetchUrlsInBatches([
-        '/api/brasil61/noticias',
-        '/api/ebc/noticias',
-        '/api/radiogov/noticias',
-        '/api/autoesporte/noticias',
-        '/api/radio2/noticias',
-        '/api/billboard/noticias',
-        '/api/billboard/agendas',
-        '/api/petlove/bemestar',
-        '/api/portals/extras',
-        '/api/wgospel',
-        '/api/segredosdomundo/desenhos',
-        '/api/tudogostoso/receitas',
-        '/api/icarros/noticias',
-        '/api/webmotors/carros',
-        '/api/espn/noticias',
-        '/api/lance/noticias',
-        '/api/soledade/noticias',
-        '/api/correio24h/noticias',
-        '/api/dazn/noticias',
-        '/api/onefootball/noticias',
-        '/api/futebolnatv/jogos',
-        '/api/bibliotecadopregador/pregacoes',
-        '/api/palcomp3/gospel',
-        '/api/suno/playlists',
-        '/api/osvigaristas/frases',
-        '/api/noticiasdatv/noticias',
-        '/api/govsaude/noticias',
-        '/api/exame/noticias',
-        '/api/wgospel/oracoes',
-        '/api/sbtsports/noticias',
-        '/api/gazetadopovo/noticias',
-        '/api/otempo/noticias',
-        '/api/bbc/noticias',
-        '/api/camara/noticias',
-        '/api/poder360/noticias',
-        '/api/educamais/biologia',
-        '/api/todamateria/biologia',
-        '/api/oplanetatv/noticias',
-        '/api/petlove/noticias',
-        '/api/ecovias/noticias',
-        '/api/brasilcaminhoneiro/noticias',
-        '/api/artesp/trafego',
-        '/api/penaestrada/noticias',
-        '/api/mobilidadesampa/noticias',
-        '/api/ogol/noticias',
-        '/api/ogol/transfers',
-        '/api/sonoticiaboa/noticias',
-        '/api/brasilparalelo/noticias',
-        '/api/canalrural/noticias',
-        '/api/canalrural/cotacoes',
-        '/api/natgeo/mundo-animal',
-        '/api/espn/nba-resultados',
-        '/api/perdigao/receitas',
-        '/api/sadia/receitas',
-        '/api/sadia/produtos',
-        '/api/perdigao/produtos',
-        '/api/friboi/friboi-mais',
-        '/api/vagalume/news',
-        '/api/clickbus/promocoes'
-      ], 5);
-      if (resB61.status === 'fulfilled' && resB61.value.ok) {
-        const d = await resB61.value.json();
-        if (Array.isArray(d) && d.length > 0) brasil61NewsList = d;
-      }
-      if (resEbc.status === 'fulfilled' && resEbc.value.ok) {
-        const d = await resEbc.value.json();
-        if (Array.isArray(d) && d.length > 0) ebcNewsList = d;
-      }
-      if (resRadioGov.status === 'fulfilled' && resRadioGov.value.ok) {
-        const d = await resRadioGov.value.json();
-        if (Array.isArray(d) && d.length > 0) radiogovNewsList = d;
-      }
-      if (resAuto.status === 'fulfilled' && resAuto.value.ok) {
-        const d = await resAuto.value.json();
-        if (Array.isArray(d) && d.length > 0) autoesporteNewsList = d;
-      }
-      if (resR2.status === 'fulfilled' && resR2.value.ok) {
-        const d = await resR2.value.json();
-        if (Array.isArray(d) && d.length > 0) radio2NewsList = d;
-      }
-      if (resBbNews.status === 'fulfilled' && resBbNews.value.ok) {
-        const d = await resBbNews.value.json();
+  function applyFeedPayloadByUrl(url: string, d: any) {
+    if (!d) return;
+    switch (url) {
+      case '/api/brasil61/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          brasil61NewsList = d;
+          wakeTickerForLoadedTopics(['brasil61']);
+        }
+        break;
+      case '/api/ebc/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          ebcNewsList = d;
+          wakeTickerForLoadedTopics(['agencia_brasil']);
+        }
+        break;
+      case '/api/radiogov/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          radiogovNewsList = d;
+          wakeTickerForLoadedTopics(['radiogov']);
+        }
+        break;
+      case '/api/autoesporte/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          autoesporteNewsList = d;
+          wakeTickerForLoadedTopics(['carros']);
+        }
+        break;
+      case '/api/radio2/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          radio2NewsList = d;
+          wakeTickerForLoadedTopics(['radio2']);
+        }
+        break;
+      case '/api/billboard/noticias':
         if (Array.isArray(d) && d.length > 0) billboardNewsList = d;
-      }
-      if (resBbAgendas.status === 'fulfilled' && resBbAgendas.value.ok) {
-        const d = await resBbAgendas.value.json();
+        break;
+      case '/api/billboard/agendas':
         if (Array.isArray(d) && d.length > 0) billboardAgendasList = d;
-      }
-      if (resPetlove.status === 'fulfilled' && resPetlove.value.ok) {
-        const d = await resPetlove.value.json();
+        break;
+      case '/api/petlove/bemestar':
         if (Array.isArray(d) && d.length > 0) petloveNewsList = d;
-      }
-      if (resExtras.status === 'fulfilled' && resExtras.value.ok) {
-        const d = await resExtras.value.json();
+        break;
+      case '/api/portals/extras':
         if (d && typeof d === 'object') extraPortalsData = d;
-      }
-      if (resWgospel.status === 'fulfilled' && resWgospel.value.ok) {
-        const d = await resWgospel.value.json();
+        break;
+      case '/api/wgospel': {
         if (d && Array.isArray(d.saudeUrgente) && d.saudeUrgente.length > 0) wgospelSaudeList = d.saudeUrgente;
-        if (d && Array.isArray(d.tempoRefletir) && d.tempoRefletir.length > 0) wgospelReflexaoList = d.tempoRefletir;
+        const refArr = Array.isArray(d?.tempoDeRefletir) ? d.tempoDeRefletir : (Array.isArray(d?.tempoRefletir) ? d.tempoRefletir : []);
+        if (refArr.length > 0) wgospelReflexaoList = refArr;
+        wakeTickerForLoadedTopics(['wgospel']);
+        break;
       }
-      if (resDesenhos.status === 'fulfilled' && resDesenhos.value.ok) {
-        const d = await resDesenhos.value.json();
-        if (Array.isArray(d) && d.length > 0) segredosDesenhosList = d;
-      }
-      if (resTudoGostoso.status === 'fulfilled' && resTudoGostoso.value.ok) {
-        const d = await resTudoGostoso.value.json();
+      case '/api/segredosdomundo/desenhos':
         if (Array.isArray(d) && d.length > 0) {
-          tudogostosoLiveList = d;
-        } else if (d && typeof d === 'object' && d.nome) {
-          tudogostosoLiveList = [d];
+          segredosDesenhosList = d;
+          wakeTickerForLoadedTopics(['desenhos']);
         }
-      }
-      if (resIcarros.status === 'fulfilled' && resIcarros.value.ok) {
-        const d = await resIcarros.value.json();
-        if (Array.isArray(d) && d.length > 0) icarrosNewsList = d;
-      }
-      if (resWebmotors.status === 'fulfilled' && resWebmotors.value.ok) {
-        const d = await resWebmotors.value.json();
-        if (Array.isArray(d) && d.length > 0) webmotorsCarrosList = d;
-      }
-      if (resEspn.status === 'fulfilled' && resEspn.value.ok) {
-        const d = await resEspn.value.json();
-        if (Array.isArray(d) && d.length > 0) espnNewsList = d;
-      }
-      if (resLance.status === 'fulfilled' && resLance.value.ok) {
-        const d = await resLance.value.json();
-        if (Array.isArray(d) && d.length > 0) lanceNewsList = d;
-      }
-      if (resSoledade.status === 'fulfilled' && resSoledade.value.ok) {
-        const d = await resSoledade.value.json();
+        break;
+      case '/api/tudogostoso/receitas':
+        if (Array.isArray(d) && d.length > 0) tudogostosoLiveList = d;
+        else if (d && typeof d === 'object' && d.nome) tudogostosoLiveList = [d];
+        wakeTickerForLoadedTopics(['receitas']);
+        break;
+      case '/api/icarros/noticias':
         if (Array.isArray(d) && d.length > 0) {
-          if (soledadeNewsList.length > 0 && d[0]?.title !== soledadeNewsList[0]?.title) {
-            currentSoledadeIdx = 0;
-          }
+          icarrosNewsList = d;
+          wakeTickerForLoadedTopics(['carros']);
+        }
+        break;
+      case '/api/webmotors/carros':
+        if (Array.isArray(d) && d.length > 0) {
+          webmotorsCarrosList = d;
+          wakeTickerForLoadedTopics(['carros']);
+        }
+        break;
+      case '/api/espn/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          espnNewsList = d;
+          processIncomingNewsForNotif('ESPN Futebol', d);
+          wakeTickerForLoadedTopics(['espn']);
+        }
+        break;
+      case '/api/lance/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          lanceNewsList = d;
+          wakeTickerForLoadedTopics(['lance']);
+        }
+        break;
+      case '/api/soledade/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          if (soledadeNewsList.length > 0 && d[0]?.title !== soledadeNewsList[0]?.title) currentSoledadeIdx = 0;
           soledadeNewsList = d;
+          wakeTickerForLoadedTopics(['soledade']);
         }
-      }
-      if (resCorreio24h.status === 'fulfilled' && resCorreio24h.value.ok) {
-        const d = await resCorreio24h.value.json();
-        if (Array.isArray(d) && d.length > 0) correio24hNewsList = d;
-      }
-      if (resDazn.status === 'fulfilled' && resDazn.value.ok) {
-        const d = await resDazn.value.json();
-        if (Array.isArray(d) && d.length > 0) daznNewsList = d;
-      }
-      if (resOnefootball.status === 'fulfilled' && resOnefootball.value.ok) {
-        const d = await resOnefootball.value.json();
-        if (Array.isArray(d) && d.length > 0) onefootballNewsList = d;
-      }
-      if (resFutebolNaTv.status === 'fulfilled' && resFutebolNaTv.value.ok) {
-        const d = await resFutebolNaTv.value.json();
+        break;
+      case '/api/correio24h/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          correio24hNewsList = d;
+          wakeTickerForLoadedTopics(['correio24h']);
+        }
+        break;
+      case '/api/dazn/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          daznNewsList = d;
+          wakeTickerForLoadedTopics(['dazn']);
+        }
+        break;
+      case '/api/onefootball/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          onefootballNewsList = d;
+          wakeTickerForLoadedTopics(['onefootball']);
+        }
+        break;
+      case '/api/futebolnatv/jogos':
         if (Array.isArray(d) && d.length > 0) {
           futebolNaTvList = d;
           verificarFutebolNaTvAlertaLetreiro();
         }
-      }
-      if (resBibPregacoes.status === 'fulfilled' && resBibPregacoes.value.ok) {
-        const d = await resBibPregacoes.value.json();
-        if (Array.isArray(d) && d.length > 0) bibliotecaPregacoesList = d;
-      }
-      if (resPalcoGospel.status === 'fulfilled' && resPalcoGospel.value.ok) {
-        const d = await resPalcoGospel.value.json();
+        break;
+      case '/api/bibliotecadopregador/pregacoes':
+        if (Array.isArray(d) && d.length > 0) {
+          bibliotecaPregacoesList = d;
+          wakeTickerForLoadedTopics(['biblioteca_pregador']);
+        }
+        break;
+      case '/api/palcomp3/gospel':
         if (Array.isArray(d) && d.length > 0) {
           topGospelTracksList = d;
           for (const t of d) {
             if (t?.id && t?.audioUrl) {
-              tickerSpecialTrackRegistry.set(t.id, {
-                id: t.id,
-                title: t.title || '',
-                artist: t.artist || '',
-                audioUrl: t.audioUrl,
-                kind: 'gospel'
-              });
+              tickerSpecialTrackRegistry.set(t.id, { id: t.id, title: t.title || '', artist: t.artist || '', audioUrl: t.audioUrl, kind: 'gospel' });
             }
           }
+          wakeTickerForLoadedTopics(['palcomp3_gospel']);
         }
-      }
-      if (resSuno.status === 'fulfilled' && resSuno.value.ok) {
-        const d = await resSuno.value.json();
+        break;
+      case '/api/suno/playlists':
         if (Array.isArray(d) && d.length > 0) {
           sunoPlaylistTracksList = d;
           for (const t of d) {
             if (t?.id && t?.audioUrl) {
-              tickerSpecialTrackRegistry.set(t.id, {
-                id: t.id,
-                title: t.title || '',
-                artist: t.artist || '',
-                audioUrl: t.audioUrl,
-                kind: 'suno'
-              });
+              tickerSpecialTrackRegistry.set(t.id, { id: t.id, title: t.title || '', artist: t.artist || '', audioUrl: t.audioUrl, kind: 'suno' });
             }
           }
+          wakeTickerForLoadedTopics(['suno_hits']);
         }
-      }
-      if (resVigaristas.status === 'fulfilled' && resVigaristas.value.ok) {
-        const d = await resVigaristas.value.json();
-        if (Array.isArray(d) && d.length > 0) osVigaristasList = d;
-      }
-      if (resNoticiasDaTv.status === 'fulfilled' && resNoticiasDaTv.value.ok) {
-        const d = await resNoticiasDaTv.value.json();
+        break;
+      case '/api/osvigaristas/frases':
+        if (Array.isArray(d) && d.length > 0) {
+          osVigaristasList = d;
+          wakeTickerForLoadedTopics(['vigaristas']);
+        }
+        break;
+      case '/api/noticiasdatv/noticias':
         if (d && Array.isArray(d.todas) && d.todas.length > 0) noticiasTvTodasList = d.todas;
         if (d && Array.isArray(d.series) && d.series.length > 0) noticiasTvSeriesList = d.series;
         if (d && Array.isArray(d.celebridades) && d.celebridades.length > 0) noticiasTvCelebridadesList = d.celebridades;
         if (d && Array.isArray(d.televisao) && d.televisao.length > 0) noticiasTvTelevisaoList = d.televisao;
-      }
-      if (resGovSaude.status === 'fulfilled' && resGovSaude.value.ok) {
-        const d = await resGovSaude.value.json();
-        if (Array.isArray(d) && d.length > 0) govSaudeNewsList = d;
-      }
-      if (resExame.status === 'fulfilled' && resExame.value.ok) {
-        const d = await resExame.value.json();
-        if (Array.isArray(d) && d.length > 0) exameNewsList = d;
-      }
-      if (resWgospelOracoes.status === 'fulfilled' && resWgospelOracoes.value.ok) {
-        const d = await resWgospelOracoes.value.json();
+        wakeTickerForLoadedTopics(['noticias_tv', 'noticias_tv_series', 'noticias_tv_celebridades', 'noticias_tv_televisao']);
+        break;
+      case '/api/govsaude/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          govSaudeNewsList = d;
+          wakeTickerForLoadedTopics(['gov_saude']);
+        }
+        break;
+      case '/api/exame/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          exameNewsList = d;
+          wakeTickerForLoadedTopics(['exame']);
+        }
+        break;
+      case '/api/wgospel/oracoes':
         if (Array.isArray(d) && d.length > 0) {
           wgospelOracoesList = d;
           for (const t of d) {
             if (t?.id && t?.audioUrl) {
-              tickerSpecialTrackRegistry.set(t.id, {
-                id: t.id,
-                title: t.title || 'Oração do Dia',
-                artist: 'WGospel Oro Por Você',
-                audioUrl: t.audioUrl,
-                kind: 'oracao'
-              });
+              tickerSpecialTrackRegistry.set(t.id, { id: t.id, title: t.title || 'Oração do Dia', artist: 'WGospel Oro Por Você', audioUrl: t.audioUrl, kind: 'oracao' });
             }
           }
+          wakeTickerForLoadedTopics(['wgospel_oracao', 'wgospel']);
         }
-      }
-      if (resSbtSports.status === 'fulfilled' && resSbtSports.value.ok) {
-        const d = await resSbtSports.value.json();
-        if (Array.isArray(d) && d.length > 0) sbtSportsNewsList = d;
-      }
-      if (resGazetaPovo.status === 'fulfilled' && resGazetaPovo.value.ok) {
-        const d = await resGazetaPovo.value.json();
-        if (Array.isArray(d) && d.length > 0) gazetaPovoNewsList = d;
-      }
-      if (resOTempo.status === 'fulfilled' && resOTempo.value.ok) {
-        const d = await resOTempo.value.json();
-        if (d && Array.isArray(d.ultimas) && d.ultimas.length > 0) otempoUltimasList = d.ultimas;
+        break;
+      case '/api/sbtsports/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          sbtSportsNewsList = d;
+          wakeTickerForLoadedTopics(['sbt_sports']);
+        }
+        break;
+      case '/api/gazetadopovo/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          gazetaPovoNewsList = d;
+          wakeTickerForLoadedTopics(['gazeta_povo']);
+        }
+        break;
+      case '/api/otempo/noticias':
+        if (d && Array.isArray(d.ultimas) && d.ultimas.length > 0) {
+          otempoUltimasList = d.ultimas;
+          processIncomingNewsForNotif('O Tempo', d.ultimas);
+        }
         if (d && Array.isArray(d.sports) && d.sports.length > 0) otempoSportsList = d.sports;
-      }
-      if (resBbcBrasil.status === 'fulfilled' && resBbcBrasil.value.ok) {
-        const d = await resBbcBrasil.value.json();
-        if (Array.isArray(d) && d.length > 0) bbcBrasilList = d;
-      }
-      if (resCamara.status === 'fulfilled' && resCamara.value.ok) {
-        const d = await resCamara.value.json();
-        if (Array.isArray(d) && d.length > 0) camaraNoticiasList = d;
-      }
-      if (resPoder360.status === 'fulfilled' && resPoder360.value.ok) {
-        const d = await resPoder360.value.json();
-        if (Array.isArray(d) && d.length > 0) poder360List = d;
-      }
-      if (resEducaMais.status === 'fulfilled' && resEducaMais.value.ok) {
-        const d = await resEducaMais.value.json();
-        if (Array.isArray(d) && d.length > 0) educamaisBiologiaList = d;
-      }
-      if (resTodaMateria.status === 'fulfilled' && resTodaMateria.value.ok) {
-        const d = await resTodaMateria.value.json();
-        if (Array.isArray(d) && d.length > 0) todamateriaBiologiaList = d;
-      }
-      if (resOPlanetaTv.status === 'fulfilled' && resOPlanetaTv.value.ok) {
-        const d = await resOPlanetaTv.value.json();
+        wakeTickerForLoadedTopics(['otempo_ultimas', 'otempo_sports']);
+        break;
+      case '/api/bbc/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          bbcBrasilList = d;
+          processIncomingNewsForNotif('BBC Brasil', d);
+          wakeTickerForLoadedTopics(['bbc_brasil']);
+        }
+        break;
+      case '/api/camara/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          camaraNoticiasList = d;
+          wakeTickerForLoadedTopics(['camara_noticias']);
+        }
+        break;
+      case '/api/poder360/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          poder360List = d;
+          processIncomingNewsForNotif('Poder360', d);
+          wakeTickerForLoadedTopics(['poder360']);
+        }
+        break;
+      case '/api/educamais/biologia':
+        if (Array.isArray(d) && d.length > 0) {
+          educamaisBiologiaList = d;
+          wakeTickerForLoadedTopics(['educamais_biologia']);
+        }
+        break;
+      case '/api/todamateria/biologia':
+        if (Array.isArray(d) && d.length > 0) {
+          todamateriaBiologiaList = d;
+          wakeTickerForLoadedTopics(['todamateria_biologia']);
+        }
+        break;
+      case '/api/oplanetatv/noticias':
         if (d && Array.isArray(d.noticias) && d.noticias.length > 0) oplanetaTvNoticiasList = d.noticias;
         if (d && Array.isArray(d.bastidores) && d.bastidores.length > 0) oplanetaTvBastidoresList = d.bastidores;
-      }
-      if (resPetloveNoticias.status === 'fulfilled' && resPetloveNoticias.value.ok) {
-        const d = await resPetloveNoticias.value.json();
-        if (Array.isArray(d) && d.length > 0) petloveNoticiasList = d;
-      }
-      if (resEcovias.status === 'fulfilled' && resEcovias.value.ok) {
-        const d = await resEcovias.value.json();
-        if (Array.isArray(d) && d.length > 0) ecoviasNewsList = d;
-      }
-      if (resBrasilCaminhoneiro.status === 'fulfilled' && resBrasilCaminhoneiro.value.ok) {
-        const d = await resBrasilCaminhoneiro.value.json();
-        if (Array.isArray(d) && d.length > 0) brasilCaminhoneiroList = d;
-      }
-      if (resArtesp.status === 'fulfilled' && resArtesp.value.ok) {
-        const d = await resArtesp.value.json();
-        if (Array.isArray(d) && d.length > 0) artespTrafegoList = d;
-      }
-      if (resPenaEstrada.status === 'fulfilled' && resPenaEstrada.value.ok) {
-        const d = await resPenaEstrada.value.json();
-        if (Array.isArray(d) && d.length > 0) penaEstradaList = d;
-      }
-      if (resMobilidadeSampa.status === 'fulfilled' && resMobilidadeSampa.value.ok) {
-        const d = await resMobilidadeSampa.value.json();
-        if (Array.isArray(d) && d.length > 0) mobilidadeSampaList = d;
-      }
-      if (resOgolNoticias.status === 'fulfilled' && resOgolNoticias.value.ok) {
-        const d = await resOgolNoticias.value.json();
-        if (Array.isArray(d) && d.length > 0) ogolNoticiasList = d;
-      }
-      if (resOgolTransfers.status === 'fulfilled' && resOgolTransfers.value.ok) {
-        const d = await resOgolTransfers.value.json();
-        if (Array.isArray(d) && d.length > 0) ogolTransfersList = d;
-      }
-      if (resSnbNoticias.status === 'fulfilled' && resSnbNoticias.value.ok) {
-        const d = await resSnbNoticias.value.json();
+        wakeTickerForLoadedTopics(['oplanetatv_noticias', 'oplanetatv_bastidores']);
+        break;
+      case '/api/petlove/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          petloveNoticiasList = d;
+          wakeTickerForLoadedTopics(['petlove_noticias']);
+        }
+        break;
+      case '/api/ecovias/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          ecoviasNewsList = d;
+          wakeTickerForLoadedTopics(['ecovias']);
+        }
+        break;
+      case '/api/brasilcaminhoneiro/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          brasilCaminhoneiroList = d;
+          processIncomingNewsForNotif('Brasil Caminhoneiro', d);
+          wakeTickerForLoadedTopics(['brasil_caminhoneiro']);
+        }
+        break;
+      case '/api/artesp/trafego':
+        if (Array.isArray(d) && d.length > 0) {
+          artespTrafegoList = d;
+          wakeTickerForLoadedTopics(['artesp']);
+        }
+        break;
+      case '/api/penaestrada/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          penaEstradaList = d;
+          wakeTickerForLoadedTopics(['penaestrada']);
+        }
+        break;
+      case '/api/mobilidadesampa/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          mobilidadeSampaList = d;
+          wakeTickerForLoadedTopics(['mobilidade_sampa']);
+        }
+        break;
+      case '/api/ogol/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          ogolNoticiasList = d;
+          processIncomingNewsForNotif('oGol Notícias', d);
+          wakeTickerForLoadedTopics(['ogol_noticias']);
+        }
+        break;
+      case '/api/ogol/transfers':
+        if (Array.isArray(d) && d.length > 0) {
+          ogolTransfersList = d;
+          wakeTickerForLoadedTopics(['ogol_transfers']);
+        }
+        break;
+      case '/api/sonoticiaboa/noticias':
         if (d && Array.isArray(d.turismoGastronomia) && d.turismoGastronomia.length > 0) snbTurismoList = d.turismoGastronomia;
         if (d && Array.isArray(d.kids) && d.kids.length > 0) snbKidsList = d.kids;
-        if (d && Array.isArray(d.boasAcoes) && d.boasAcoes.length > 0) snbBoasAcoesList = d.boasAcoes;
-      }
-      if (resBrasilParalelo.status === 'fulfilled' && resBrasilParalelo.value.ok) {
-        const d = await resBrasilParalelo.value.json();
-        if (Array.isArray(d) && d.length > 0) brasilParaleloList = d;
-      }
-      if (resCanalRuralNoticias.status === 'fulfilled' && resCanalRuralNoticias.value.ok) {
-        const d = await resCanalRuralNoticias.value.json();
-        if (Array.isArray(d) && d.length > 0) canalRuralNoticiasList = d;
-      }
-      if (resCanalRuralCotacoes.status === 'fulfilled' && resCanalRuralCotacoes.value.ok) {
-        const d = await resCanalRuralCotacoes.value.json();
-        if (Array.isArray(d) && d.length > 0) canalRuralCotacoesList = d;
-      }
-      if (resNatgeoMundoAnimal.status === 'fulfilled' && resNatgeoMundoAnimal.value.ok) {
-        const d = await resNatgeoMundoAnimal.value.json();
-        if (Array.isArray(d) && d.length > 0) natgeoMundoAnimalList = d;
-      }
-      if (resEspnNba.status === 'fulfilled' && resEspnNba.value.ok) {
-        const d = await resEspnNba.value.json();
+        if (d && Array.isArray(d.boasAcoes) && d.boasAcoes.length > 0) {
+          snbBoasAcoesList = d.boasAcoes;
+          processIncomingNewsForNotif('Só Notícia Boa', d.boasAcoes);
+        }
+        wakeTickerForLoadedTopics(['snb_turismo', 'snb_kids', 'snb_boas_acoes']);
+        break;
+      case '/api/brasilparalelo/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          brasilParaleloList = d;
+          processIncomingNewsForNotif('Brasil Paralelo', d);
+          wakeTickerForLoadedTopics(['brasil_paralelo']);
+        }
+        break;
+      case '/api/canalrural/noticias':
+        if (Array.isArray(d) && d.length > 0) {
+          canalRuralNoticiasList = d;
+          processIncomingNewsForNotif('Canal Rural', d);
+          wakeTickerForLoadedTopics(['canal_rural_noticias']);
+        }
+        break;
+      case '/api/canalrural/cotacoes':
+        if (Array.isArray(d) && d.length > 0) {
+          canalRuralCotacoesList = d;
+          wakeTickerForLoadedTopics(['canal_rural_cotacoes']);
+        }
+        break;
+      case '/api/natgeo/mundo-animal':
+        if (Array.isArray(d) && d.length > 0) {
+          natgeoMundoAnimalList = d;
+          wakeTickerForLoadedTopics(['natgeo_mundo_animal']);
+        }
+        break;
+      case '/api/espn/nba-resultados': {
         const gamesArr = Array.isArray(d) ? d : (Array.isArray(d?.games) ? d.games : []);
         if (gamesArr.length > 0) {
           espnNbaGamesList = gamesArr;
           renderEspnNbaCalendar(gamesArr);
+          wakeTickerForLoadedTopics(['espn_nba']);
         }
+        break;
       }
-      if (resPerdigaoReceitas.status === 'fulfilled' && resPerdigaoReceitas.value.ok) {
-        const d = await resPerdigaoReceitas.value.json();
+      case '/api/perdigao/receitas':
         if (d?.daily?.nome) perdigaoReceitaDia = d.daily;
         if (Array.isArray(d?.recipes) && d.recipes.length > 0) perdigaoReceitasList = d.recipes;
-      }
-      if (resSadiaReceitas.status === 'fulfilled' && resSadiaReceitas.value.ok) {
-        const d = await resSadiaReceitas.value.json();
+        wakeTickerForLoadedTopics(['perdigao_receitas', 'receitas']);
+        break;
+      case '/api/sadia/receitas':
         if (d?.daily?.nome) sadiaReceitaDia = d.daily;
         if (Array.isArray(d?.recipes) && d.recipes.length > 0) sadiaReceitasList = d.recipes;
-      }
-      let rodapeOffersChanged = false;
-      if (resSadiaProdutos.status === 'fulfilled' && resSadiaProdutos.value.ok) {
-        const d = await resSadiaProdutos.value.json();
+        wakeTickerForLoadedTopics(['sadia_receitas', 'receitas']);
+        break;
+      case '/api/sadia/produtos':
         if (Array.isArray(d) && d.length > 0) {
           sadiaProdutosList = d;
-          rodapeOffersChanged = true;
+          renderRodapeOfertasMarquee();
+          wakeTickerForLoadedTopics(['sadia_produtos', 'ofertas']);
         }
-      }
-      if (resPerdigaoProdutos.status === 'fulfilled' && resPerdigaoProdutos.value.ok) {
-        const d = await resPerdigaoProdutos.value.json();
+        break;
+      case '/api/perdigao/produtos':
         if (Array.isArray(d) && d.length > 0) {
           perdigaoProdutosList = d;
-          rodapeOffersChanged = true;
+          renderRodapeOfertasMarquee();
+          wakeTickerForLoadedTopics(['perdigao_produtos', 'ofertas']);
         }
-      }
-      if (rodapeOffersChanged) {
-        renderRodapeOfertasMarquee();
-      }
-      if (resFriboiMais.status === 'fulfilled' && resFriboiMais.value.ok) {
-        const d = await resFriboiMais.value.json();
-        if (Array.isArray(d) && d.length > 0) friboiMaisList = d;
-      }
-      if (resVagalumeNews.status === 'fulfilled' && resVagalumeNews.value.ok) {
-        const d = await resVagalumeNews.value.json();
-        if (Array.isArray(d) && d.length > 0) vagalumeNewsList = d;
-      }
-      if (resClickbusPromos.status === 'fulfilled' && resClickbusPromos.value.ok) {
-        const d = await resClickbusPromos.value.json();
-        if (Array.isArray(d) && d.length > 0) clickbusPromosList = d;
-      }
+        break;
+      case '/api/friboi/friboi-mais':
+        if (Array.isArray(d) && d.length > 0) {
+          friboiMaisList = d;
+          wakeTickerForLoadedTopics(['friboi_mais']);
+        }
+        break;
+      case '/api/vagalume/news':
+        if (Array.isArray(d) && d.length > 0) {
+          vagalumeNewsList = d;
+          processIncomingNewsForNotif('Vagalume News', d);
+          wakeTickerForLoadedTopics(['vagalume_news']);
+        }
+        break;
+      case '/api/clickbus/promocoes':
+        if (Array.isArray(d) && d.length > 0) {
+          clickbusPromosList = d;
+          wakeTickerForLoadedTopics(['ofertas']);
+        }
+        break;
+    }
+  }
 
-      processIncomingNewsForNotif('ESPN Futebol', espnNewsList);
-      processIncomingNewsForNotif('O Tempo', otempoUltimasList);
-      processIncomingNewsForNotif('BBC Brasil', bbcBrasilList);
-      processIncomingNewsForNotif('Poder360', poder360List);
-      processIncomingNewsForNotif('Brasil Paralelo', brasilParaleloList);
-      processIncomingNewsForNotif('Canal Rural', canalRuralNoticiasList);
-      processIncomingNewsForNotif('oGol Notícias', ogolNoticiasList);
-      processIncomingNewsForNotif('Só Notícia Boa', snbBoasAcoesList);
-      processIncomingNewsForNotif('Brasil Caminhoneiro', brasilCaminhoneiroList);
-      processIncomingNewsForNotif('Vagalume News', vagalumeNewsList);
-      newsNotifBootstrapped = true;
-      maybeDispatchPeriodicNewsNotif(true);
+  async function fetchSingleTickerTopic(topic: TickerTopicFilter) {
+    const endpoint = TOPIC_ENDPOINT_MAP[topic];
+    if (!endpoint) return;
+    try {
+      const resp = await fetch(endpoint, { signal: AbortSignal.timeout(6500) });
+      if (resp.ok) {
+        const payload = await resp.json();
+        applyFeedPayloadByUrl(endpoint, payload);
+      }
     } catch {}
+  }
+
+  let activeBulkFeedPromise: Promise<void> | null = null;
+  async function carregarTodasAsNovasNoticias() {
+    if (activeBulkFeedPromise) return activeBulkFeedPromise;
+    activeBulkFeedPromise = (async () => {
+      try {
+        const feedUrls = [
+          '/api/brasil61/noticias',
+          '/api/ebc/noticias',
+          '/api/radiogov/noticias',
+          '/api/autoesporte/noticias',
+          '/api/radio2/noticias',
+          '/api/billboard/noticias',
+          '/api/billboard/agendas',
+          '/api/petlove/bemestar',
+          '/api/portals/extras',
+          '/api/wgospel',
+          '/api/segredosdomundo/desenhos',
+          '/api/tudogostoso/receitas',
+          '/api/icarros/noticias',
+          '/api/webmotors/carros',
+          '/api/espn/noticias',
+          '/api/lance/noticias',
+          '/api/soledade/noticias',
+          '/api/correio24h/noticias',
+          '/api/dazn/noticias',
+          '/api/onefootball/noticias',
+          '/api/futebolnatv/jogos',
+          '/api/bibliotecadopregador/pregacoes',
+          '/api/palcomp3/gospel',
+          '/api/suno/playlists',
+          '/api/osvigaristas/frases',
+          '/api/noticiasdatv/noticias',
+          '/api/govsaude/noticias',
+          '/api/exame/noticias',
+          '/api/wgospel/oracoes',
+          '/api/sbtsports/noticias',
+          '/api/gazetadopovo/noticias',
+          '/api/otempo/noticias',
+          '/api/bbc/noticias',
+          '/api/camara/noticias',
+          '/api/poder360/noticias',
+          '/api/educamais/biologia',
+          '/api/todamateria/biologia',
+          '/api/oplanetatv/noticias',
+          '/api/petlove/noticias',
+          '/api/ecovias/noticias',
+          '/api/brasilcaminhoneiro/noticias',
+          '/api/artesp/trafego',
+          '/api/penaestrada/noticias',
+          '/api/mobilidadesampa/noticias',
+          '/api/ogol/noticias',
+          '/api/ogol/transfers',
+          '/api/sonoticiaboa/noticias',
+          '/api/brasilparalelo/noticias',
+          '/api/canalrural/noticias',
+          '/api/canalrural/cotacoes',
+          '/api/natgeo/mundo-animal',
+          '/api/espn/nba-resultados',
+          '/api/perdigao/receitas',
+          '/api/sadia/receitas',
+          '/api/sadia/produtos',
+          '/api/perdigao/produtos',
+          '/api/friboi/friboi-mais',
+          '/api/vagalume/news',
+          '/api/clickbus/promocoes'
+        ];
+        let cursor = 0;
+        const workerCount = 6;
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (cursor < feedUrls.length) {
+            const url = feedUrls[cursor++];
+            try {
+              const resp = await fetch(url, { signal: AbortSignal.timeout(7000) });
+              if (resp.ok) {
+                const payload = await resp.json();
+                applyFeedPayloadByUrl(url, payload);
+              }
+            } catch {}
+          }
+        });
+        await Promise.all(workers);
+        newsNotifBootstrapped = true;
+        maybeDispatchPeriodicNewsNotif(true);
+      } catch {}
+    })().finally(() => {
+      activeBulkFeedPromise = null;
+    });
+    return activeBulkFeedPromise;
   }
 
   function renderEspnNbaCalendar(games: typeof espnNbaGamesList) {
@@ -6835,41 +6929,41 @@ export function initRadioRuntime() {
     '31': ['Reveillon', 'Dia de São Silvestre']
   };
 
-  // Sequência intercalada no letreiro principal com todas as notícias, cotações agro, clima, ofertas, estação do ano, NBA, Mundo Animal, programas e atrações (INTERVALO e Retorno ficam somente no LED do player)
+  // Sequência intercalada no letreiro principal com todas as notícias, hora certa, cotações agro, clima, ofertas, estação do ano, NBA, Mundo Animal, programas e atrações (INTERVALO e Retorno ficam somente no LED do player)
   const tickerStatesSequence = [
-    'saudacao',                 'noticias',                 'estacao_ano',              'dia_comemorativo',
-    'espn_nba',                 'cetsp_transito',           'artesp_trafego',           'ecovias_noticias',
-    'clima_sudeste',            'canal_rural_cotacoes',     'canal_rural_noticias',
-    'noticias',                 'mobilidade_sampa',
-    'clima_sul',                'otempo_ultimas',           'otempo_sports',
-    'snb_turismo',              'suno_sucessos',            'clima_nordeste',
-    'bbc_brasil',               'camara_noticias',          'poder360_noticias',
+    'noticias',                 'hora',                     'saudacao',                 'estacao_ano',
+    'dia_comemorativo',         'programacao_horario',      'espn_nba',                 'cetsp_transito',
+    'artesp_trafego',           'ecovias_noticias',         'clima_sudeste',            'canal_rural_cotacoes',
+    'canal_rural_noticias',     'noticias',                 'mobilidade_sampa',         'curiosidades',
+    'clima_sul',                'otempo_ultimas',           'otempo_sports',            'fotmob_news',
+    'snb_turismo',              'suno_sucessos',            'clima_nordeste',           'hora',
+    'bbc_brasil',               'camara_noticias',          'poder360_noticias',        'top3_musicas',
     'google_news',              'brasil_paralelo',          'snb_boas_acoes',           'brasil_caminhoneiro',
-    'penaestrada_noticias',     'petlove_noticias',         'natgeo_mundo_animal',
-    'clima_centrooeste',        'espn_noticias',            'lance_noticias',
-    'ogol_noticias',            'ogol_transfers',           'espn_nba',
+    'penaestrada_noticias',     'petlove_noticias',         'natgeo_mundo_animal',      'estados_brasil',
+    'clima_centrooeste',        'espn_noticias',            'lance_noticias',           'no_ar',
+    'ogol_noticias',            'ogol_transfers',           'espn_nba',                 'vendas',
     'noticias',                 'snb_kids',                 'wgospel_oracao',           'noticias_tv_todas',
-    'noticias_tv_televisao',    'clima_norte',              'oplanetatv_noticias',
+    'noticias_tv_televisao',    'clima_norte',              'oplanetatv_noticias',      'hora',
     'oplanetatv_bastidores',    'palcomp3_gospel',          'educamais_biologia',
     'todamateria_biologia',     'cetsp_transito',           'artesp_trafego',
     'canal_rural_cotacoes',     'clima_sudeste',            'gov_saude_noticias',
     'exame_noticias',           'dazn_noticias',            'onefootball_noticias',
-    'sbt_sports_noticias',      'ogol_transfers',           'ogol_noticias',
+    'sbt_sports_noticias',      'ogol_transfers',           'ogol_noticias',            'programacao_horario',
     'google_news',              'brasil_paralelo',          'clima_sul',                'snb_turismo',
     'noticias_tv_series',       'noticias_tv_celebridades', 'natgeo_mundo_animal',
     'clima_nordeste',           'programacao_tv_emissoras', 'canal_rural_noticias',
-    'presente_diario',          'clima_centrooeste',        'snb_kids',
-    'biblioteca_pregador',      'os_vigaristas',            'espn_nba',
+    'presente_diario',          'clima_centrooeste',        'snb_kids',                 'generos_musicais',
+    'biblioteca_pregador',      'os_vigaristas',            'espn_nba',                 'hora',
     'noticias',                 'clima_norte',              'radiogov_noticias',        'snb_boas_acoes',
     'brasil61_noticias',        'clima_sudeste',            'estacao_ano',
     'ebc_noticias',             'agenciasp_noticias',       'clima_sul',
     'soledade_noticias',        'correio24h_noticias',      'clima_nordeste',
     'radio2_noticias',          'cetsp_noticias',           'cetsp_transito',
     'clima_centrooeste',        'podcasts_destaque',        'canal_rural_cotacoes',
-    'suno_sucessos',            'vagalume_news',          'clima_norte',              'natgeo_mundo_animal',
-    'bbc_brasil',               'otempo_ultimas',           'wgospel_oracao',
+    'suno_sucessos',            'vagalume_news',            'clima_norte',              'natgeo_mundo_animal',
+    'bbc_brasil',               'otempo_ultimas',           'wgospel_oracao',           'tocou_as',
     'noticias',                 'brasil_paralelo',          'ecovias_noticias',
-    'clima_sudeste',            'palcomp3_gospel',
+    'clima_sudeste',            'palcomp3_gospel',          'hora',
     'noticias_tv_todas',        'noticias_tv_televisao',    'clima_sul',
     'oplanetatv_noticias',      'oplanetatv_bastidores',    'todamateria_biologia',
     'educamais_biologia',       'brasil_caminhoneiro',      'penaestrada_noticias',
@@ -6893,7 +6987,7 @@ export function initRadioRuntime() {
     'petlove_bemestar',         'clima_sudeste',            'autoesporte_noticias',
     'biblioteca_pregador',      'clima_sul',                'presente_diario',
     'redecanais_destaque',      'clima_nordeste',           'google_news',
-    'clima_centrooeste',        'clickbus_promocoes',
+    'clima_centrooeste',        'clickbus_promocoes',       'hora',
     'artesp_trafego',           'clima_norte',              'ecovias_noticias',
     'gospel_news',              'clima_sudeste',            'noticias',
     'clima_sul',                'google_news',
@@ -9224,10 +9318,28 @@ export function initRadioRuntime() {
           break;
         }
       }
-      if (items && items.length > 0) return { state, label, className, items };
+      if (items && items.length > 0) return { state, label, className, items, isFallback: false };
       attempts++;
     }
-    return { state: 'saudacao', label: "RÁDIO", className: "ticker-label", items: ['<div class="ticker-item">Brasil Líder FM - Conectando Você!</div>'] };
+    if (allNewsPool.length > 0) {
+      const fbNews = allNewsPool[currentNewsIndex % allNewsPool.length];
+      currentNewsIndex = (currentNewsIndex + 1) % allNewsPool.length;
+      return { state: 'noticias', label: "NOTÍCIAS", className: "ticker-label", items: [fbNews], isFallback: activeTickerTopicFilter !== 'all' };
+    }
+    const horaAgora = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).format(new Date());
+    return {
+      state: 'hora',
+      label: "HORA CERTA",
+      className: "ticker-label lbl-hora",
+      items: [`<div class="ticker-item"><strong style="color:var(--yellow);">HORÁRIO OFICIAL DE BRASÍLIA:</strong> <strong style="color:#ffffff; font-size:14px; margin:0 6px;">${horaAgora}</strong> — <span style="color:var(--green-glow); font-weight:800;">Rádio Brasil Líder FM • Ao Vivo 24 Horas!</span></div>`],
+      isFallback: true
+    };
   }
 
   // Preserva os escudos, capas de desenhos, fotos de jogadores NBA/oGol, ícones de estação e remove links externos e prefixos redundantes
@@ -9252,7 +9364,7 @@ export function initRadioRuntime() {
       }
     }
 
-    // Remove badge inicial dentro do ticker-item quando ele repete o mesmo nome já exibido no rótulo fixo (#tickerLabelText)
+    // Remove badge inicial dentro do ticker-item somente quando for uma etiqueta curta idêntica ao rótulo fixo (#tickerLabelText)
     try {
       const wrapper = document.createElement('div');
       wrapper.innerHTML = out;
@@ -9261,8 +9373,8 @@ export function initRadioRuntime() {
         const firstEl = rootItem.firstElementChild as HTMLElement;
         const firstText = normStr(firstEl.textContent || '');
         const tag = firstEl.tagName.toLowerCase();
-        if ((tag === 'span' || tag === 'strong' || tag === 'b') && firstText && (firstText === normLabel || normLabel.includes(firstText) || firstText.includes(normLabel))) {
-          if (!firstEl.querySelector('img, svg, button')) {
+        if ((tag === 'span' || tag === 'strong' || tag === 'b') && firstText && firstText.length <= 32 && (firstText === normLabel || normLabel.includes(firstText) || firstText.includes(normLabel))) {
+          if (!firstEl.querySelector('img, svg, button') && rootItem.children.length > 1) {
             firstEl.remove();
             out = wrapper.innerHTML;
           }
@@ -9326,7 +9438,8 @@ export function initRadioRuntime() {
     let sanitized = withoutAnchors
       .replace(/<img\b[^>]*>/gi, '')
       .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
-      .replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, '');
+      .replace(/<i\b[^>]*class="[^"]*fa-[^"]*"[^>]*>[\s\S]*?<\/i>/gi, '')
+      .replace(/<i\b[^>]*>\s*<\/i>/gi, '');
 
     sanitized = sanitized
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/gu, '')
@@ -9555,7 +9668,7 @@ export function initRadioRuntime() {
     const labelBox = $('tickerLabelText');
     if (!track || !labelBox) return;
 
-    let itemToShow: { state?: string; label: string; className: string; html: string } | null = null;
+    let itemToShow: { state?: string; label: string; className: string; html: string; isFallback?: boolean } | null = null;
 
     // Intervalo e Retorno à programação passam exclusivamente no LED do player; na fila do letreiro seguem apenas outros alertas válidos
     while (tickerAlertQueue.length > 0 && !itemToShow) {
@@ -9614,7 +9727,8 @@ export function initRadioRuntime() {
             state: stateData.state,
             label: stateData.label,
             className: stateData.className,
-            html: joinedHtml
+            html: joinedHtml,
+            isFallback: Boolean((stateData as any).isFallback)
           };
           break;
         }
@@ -9622,6 +9736,7 @@ export function initRadioRuntime() {
     }
 
     if (itemToShow) {
+      isCurrentTickerFallback = Boolean(itemToShow.isFallback);
       tickerHistory.push(itemToShow);
       if (tickerHistory.length > 50) tickerHistory.shift();
       currentTickerHistoryIndex = tickerHistory.length - 1;
@@ -9660,6 +9775,7 @@ export function initRadioRuntime() {
     if (topic === 'cetsp' || topic === 'artesp' || topic === 'ecovias') {
       void carregarServicosExternos();
     } else if (topic !== 'all') {
+      void fetchSingleTickerTopic(topic);
       void carregarTodasAsNovasNoticias();
     }
     processNextTickerItem();
@@ -9668,6 +9784,10 @@ export function initRadioRuntime() {
   function renderNoticiasTicker() {
     carregarEfemeridesEAniversariantes();
     processNextTickerItem();
+    if (noticiasHojeList.length === 0) {
+      void loadHomeNews();
+    }
+    void carregarServicosExternos();
   }
 
   let vinhetaRecorrenteTimer: any = null;
@@ -10247,7 +10367,7 @@ export function initRadioRuntime() {
 
   async function loadHomeNews() {
     try {
-      const res = await fetch(`/api/noticias/hoje?_=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/noticias/hoje?_=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(6500) });
       if (res.ok) {
         const data = await res.json();
         const freshItems = Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []);
@@ -10262,6 +10382,7 @@ export function initRadioRuntime() {
             return `<div class="ticker-item">${renderPortalLogoBadge(portal)}${timeBadge} <span style="color:#ffffff; font-weight:600; margin-left:6px;">${title}</span></div>`;
           });
           currentNewsIndex = 0;
+          wakeTickerForLoadedTopics(['all']);
           return;
         }
       }
@@ -17964,16 +18085,17 @@ export function initRadioRuntime() {
   startEventsRotator();
   initApoiadoresMarqueeInteractivity();
 
-  scheduleAfterPageLoad(200, () => {
+  scheduleAfterPageLoad(50, () => {
+    void loadHomeNews();
+    void carregarServicosExternos();
+  });
+  scheduleAfterPageLoad(250, () => {
     void carregarAudiosNoticiasEmAudio();
   });
   setInterval(() => {
     void carregarAudiosNoticiasEmAudio();
   }, 5 * 60 * 1000);
   scheduleAfterPageLoad(900, () => {
-    void carregarServicosExternos();
-  });
-  scheduleAfterPageLoad(1400, () => {
     void carregarCatalogoLiveRedeCanaisHome();
   });
 
@@ -18459,11 +18581,11 @@ export function initRadioRuntime() {
 
   // O placar da TV e a Bolinha 3D aparecem exclusivamente quando houver gol real (dispararNotificacaoGol)
 
-  scheduleAfterPageLoad(400, () => {
-    void loadHomeNews();
+  scheduleAfterPageLoad(80, () => {
+    if (noticiasHojeList.length === 0) void loadHomeNews();
   });
 
-  scheduleAfterPageLoad(2100, () => {
+  scheduleAfterPageLoad(1200, () => {
     initMiTvGuide();
     carregarPresenteDiarioTransMundial();
   });
