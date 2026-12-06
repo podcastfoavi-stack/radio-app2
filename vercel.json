@@ -1,13 +1,13 @@
 {
   "version": 2,
   "functions": {
-    "api/index.ts": {
+    "api/index.mjs": {
       "maxDuration": 30,
       "includeFiles": "public/assets/aistudio/**"
     }
   },
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index?__api_path=$1" },
-    { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|assets/|estados/|sw\\.js|vinheta\\.mp3).*)", "destination": "/index.html" }
   ]
 }
